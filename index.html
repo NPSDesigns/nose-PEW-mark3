@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover"/>
+<title>Nose PEW — Mobile Shooter v3</title>
+<style>
+  :root{--bg:#05070f;--panel:#0e1426;--glow:#7dd3fc;--text:#eaf1ff}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{height:100%;margin:0;background:#05070f;color:var(--text);font:16px/1.4 system-ui,Segoe UI,Roboto,Arial}
+  body{overflow:hidden}
+  #stage{position:fixed; inset:0; background:radial-gradient(1200px 1200px at 30% -10%, #1a213a 0,#0a0f1b 55%,#05070f 100%);}
+  canvas{position:absolute; inset:0; width:100%; height:100%; display:block}
+  video{display:none}
+
+  .topbar{position:fixed; top:env(safe-area-inset-top, 0); left:0; right:0; height:48px; display:flex; align-items:center; justify-content:space-between; padding:0 12px; gap:8px; z-index:20}
+  .chip{background:rgba(16,24,48,.78); border:1px solid rgba(255,255,255,.15); padding:6px 10px; border-radius:999px; font-size:14px; box-shadow:0 6px 20px rgba(0,0,0,.4)}
+  .iconbtn{background:linear-gradient(180deg,#1d2440,#0d1224); border:1px solid rgba(255,255,255,.18); border-radius:12px; color:var(--text); height:40px; min-width:40px; display:grid; place-items:center; box-shadow:0 8px 26px rgba(0,0,0,.35)}
+  .title{font-weight:700; letter-spacing:.3px}
+
+  .center-cta{position:fixed; inset:0; display:grid; place-items:center; z-index:15; pointer-events:none}
+  .stack{display:flex; flex-direction:column; gap:12px; pointer-events:auto}
+  .btn{background:linear-gradient(180deg,#1d2440,#0d1224); color:var(--text); border:1px solid rgba(255,255,255,.18); border-radius:14px; padding:14px 16px; font-size:16px; font-weight:700; text-align:center; box-shadow:0 10px 28px rgba(0,0,0,.45)}
+  .btn.active{outline:2px solid #34d399}
+  .hint{font-size:12px; opacity:.85; text-align:center}
+
+  .sheet{position:fixed; left:0; right:0; bottom:0; translate:0 100%; background:rgba(15,20,40,.98); border-top:1px solid rgba(255,255,255,.16); border-radius:18px 18px 0 0; padding:12px; z-index:30; transition:translate .25s ease; box-shadow:0 -20px 40px rgba(0,0,0,.5)}
+  .sheet.open{translate:0 0}
+  .row{display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 4px}
+  select, input[type="range"], button{background:linear-gradient(180deg,#1d2440,#0d1224); color:var(--text); border:1px solid rgba(255,255,255,.18); border-radius:12px; padding:10px 12px}
+  button{font-weight:600}
+  .label{font-size:14px}
+  .drag{width:44px;height:5px;border-radius:999px;background:rgba(255,255,255,.2);margin:6px auto 8px}
+
+  .reticle{position:absolute; width:36px; height:36px; pointer-events:none; transform:translate(-50%,-50%); z-index:5}
+  .reticle::before,.reticle::after{content:""; position:absolute; inset:0; border-radius:50%;}
+  .reticle::before{box-shadow:0 0 16px var(--glow)}
+  .reticle::after{border:2px solid rgba(255,255,255,.9)}
+
+  @media (max-width:420px){ html{font-size:15px} .btn{font-size:15px} }
+</style>
+
+<!-- MediaPipe -->
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js"></script>
+</head>
+<body>
+  <div id="stage">
+    <canvas id="game"></canvas>
+    <div id="ret" class="reticle" hidden></div>
+    <video id="webcam" playsinline></video>
+  </div>
+
+  <div class="topbar">
+    <div class="chip title">Nose <span style="color:#7dd3fc">PEW</span></div>
+    <div class="chip" id="status">Cam: ❌ | Voice: ❌</div>
+    <button id="gear" class="iconbtn" aria-label="Settings">⚙️</button>
+  </div>
+
+  <div class="center-cta" id="cta">
+    <div class="stack">
+      <button class="btn" id="startCam">🎥 Start Camera</button>
+      <button class="btn" id="startMic">🎙️ Enable Voice</button>
+      <div class="hint">Buttons stay until BOTH are active. Aim with your nose. Say “PEW”. Space = fallback.</div>
+    </div>
+  </div>
+
+  <div class="sheet" id="sheet" aria-hidden="true">
+    <div class="drag"></div>
+    <div class="row">
+      <div class="label">Nose landmark</div>
+      <select id="noseIndex">
+        <option value="1">#1 (default)</option>
+        <option value="4">#4</option>
+        <option value="197">#197</option>
+        <option value="2">#2</option>
+        <option value="94">#94</option>
+      </select>
+    </div>
+    <div class="row">
+      <div class="label">Sensitivity</div>
+      <input id="sens" type="range" min="0" max="1" step="0.05" value="0.6">
+    </div>
+    <div class="row">
+      <div class="label">Difficulty</div>
+      <select id="difficulty">
+        <option value="easy">Easy</option>
+        <option value="normal" selected>Normal</option>
+        <option value="hard">Hard</option>
+      </select>
+    </div>
+    <div class="row">
+      <button id="reset">🔄 Reset</button>
+      <button id="closeSheet">Close</button>
+    </div>
+  </div>
+
+<script>
+const els = {
+  game: document.getElementById('game'),
+  video: document.getElementById('webcam'),
+  ret: document.getElementById('ret'),
+  status: document.getElementById('status'),
+  gear: document.getElementById('gear'),
+  sheet: document.getElementById('sheet'),
+  startCam: document.getElementById('startCam'),
+  startMic: document.getElementById('startMic'),
+  reset: document.getElementById('reset'),
+  closeSheet: document.getElementById('closeSheet'),
+  noseIndex: document.getElementById('noseIndex'),
+  sens: document.getElementById('sens'),
+  difficulty: document.getElementById('difficulty'),
+  cta: document.getElementById('cta'),
+};
+
+function sizeCanvasToViewport(){
+  const w = Math.min(window.innerWidth, screen.width);
+  const h = Math.min(window.innerHeight, screen.height);
+  els.game.width = w; els.game.height = h;
+}
+sizeCanvasToViewport();
+window.addEventListener('resize', sizeCanvasToViewport);
+window.addEventListener('orientationchange', ()=> setTimeout(sizeCanvasToViewport, 250));
+
+const ctx = els.game.getContext('2d');
+let W = () => els.game.width, H=()=>els.game.height;
+
+// Game state
+let targets=[], shots=[], particles=[], score=0;
+const WIN_SCORE = 100;
+let nose={x:W()/2, y:H()/2, ok:false};
+let lastShotAt=0, shootCooldown=180; // ms
+function setDifficulty(v){ shootCooldown = (v==='easy')?120: (v==='hard')?240:180; }
+setDifficulty(els.difficulty.value);
+els.difficulty.addEventListener('change', e=> setDifficulty(e.target.value));
+
+// Background
+let t=0;
+function drawBG(){
+  const w=W(), h=H();
+  const g = ctx.createLinearGradient(0,0,w,h);
+  g.addColorStop(0, `hsl(${(t*10)%360},70%,12%)`);
+  g.addColorStop(1, `hsl(${(120+(t*6))%360},70%,6%)`);
+  ctx.fillStyle=g; ctx.fillRect(0,0,w,h);
+  for(let i=0;i<80;i++){ const x=(i*137.3 + t*22)%w; const y=(i*97.7 + t*13)%h; const r=(i%5)+1; ctx.globalAlpha=.3; ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.fillStyle='white'; ctx.fill(); ctx.globalAlpha=1; }
+}
+
+// Targets: ALWAYS RIGHT -> LEFT
+function spawnTarget(){
+  const w=W(), h=H();
+  const y = 60 + Math.random()*(h-120);
+  const speed = 0.8 + Math.random()*1.8;
+  targets.push({ x: w+40, y, vx: -speed, r: 18+Math.random()*16, hp:1, wiggle: Math.random()*Math.PI*2 });
+  if(targets.length>30) targets.shift();
+}
+setInterval(spawnTarget, 950);
+
+function drawShip(s){
+  ctx.save(); ctx.translate(s.x,s.y);
+  // small wiggle to give life
+  s.wiggle += 0.03;
+  ctx.translate(0, Math.sin(s.wiggle)*0.6);
+  // face left (pointing toward -x)
+  ctx.rotate(Math.PI); // triangle points left now
+  ctx.fillStyle='rgba(180,220,255,.9)';
+  ctx.beginPath(); ctx.moveTo(-s.r*0.7, -s.r*0.4); ctx.lineTo(s.r*0.9, 0); ctx.lineTo(-s.r*0.7, s.r*0.4); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle='rgba(255,255,255,.5)'; ctx.stroke();
+  ctx.beginPath(); ctx.arc(-s.r*0.1,0,s.r*0.22,0,Math.PI*2); ctx.fillStyle='rgba(120,180,255,.9)'; ctx.fill();
+  ctx.restore();
+}
+
+function shoot(){
+  const now = performance.now();
+  if (now - lastShotAt < shootCooldown) return;
+  lastShotAt = now;
+  shots.push({x:nose.x, y:nose.y, vx: 0, vy: -9, life: 120});
+  for(let i=0;i<10;i++){ const a = -Math.PI/2 + (Math.random()-0.5)*0.6; const sp = 2+Math.random()*3; particles.push({x:nose.x,y:nose.y,vx:Math.cos(a)*sp, vy:Math.sin(a)*sp, life:30+Math.random()*20, hue:(Math.random()*360)|0}); }
+}
+
+function drawShots(){
+  ctx.fillStyle='white';
+  shots.forEach(s=>{ s.x+=s.vx; s.y+=s.vy; s.life--; ctx.beginPath(); ctx.arc(s.x,s.y,4,0,Math.PI*2); ctx.fill(); });
+  shots = shots.filter(s=> s.life>0 && s.y>-10 && s.y<H()+10);
+}
+
+function drawParticles(){
+  particles.forEach(p=>{ p.x+=p.vx; p.y+=p.vy; p.vy+=0.08; p.life--; });
+  particles = particles.filter(p=>p.life>0);
+  particles.forEach(p=>{ ctx.fillStyle = `hsl(${p.hue},85%,60%)`; ctx.fillRect(p.x-2,p.y-2,4,4); });
+}
+
+function updateTargets(){
+  targets.forEach(s=>{ s.x += s.vx; });
+  targets = targets.filter(s=> s.x>-80);
+}
+
+function collide(){
+  for(const s of shots){
+    for(const e of targets){
+      const dx=e.x-s.x, dy=e.y-s.y;
+      if (dx*dx + dy*dy < (e.r+6)*(e.r+6)){
+        e.hp=0; s.life=0; score += 5;
+        for(let i=0;i<24;i++){ const a=Math.random()*Math.PI*2; const sp=1+Math.random()*3; particles.push({x:e.x,y:e.y,vx:Math.cos(a)*sp, vy:Math.sin(a)*sp, life:40+Math.random()*40, hue:(180+Math.random()*90)|0}); }
+      }
+    }
+  }
+  targets = targets.filter(e=> e.hp>0);
+  shots = shots.filter(s=> s.life>0);
+}
+
+// Reticle
+function showReticle(show){ els.ret.hidden = !show; }
+function updateReticle(){ if (!nose.ok) return; els.ret.style.left = nose.x + 'px'; els.ret.style.top = nose.y + 'px'; }
+
+// FaceMesh
+let camera=null, latestFace=null;
+const face = new FaceMesh({locateFile:(f)=>`https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${f}`});
+face.setOptions({maxNumFaces:1, refineLandmarks:true, minDetectionConfidence:0.5, minTrackingConfidence:0.5});
+face.onResults(res=>{ latestFace = res; });
+
+async function startCamera(){
+  try{
+    const stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:'user', width:{ideal:1280}, height:{ideal:720}}, audio:false});
+    els.video.srcObject = stream;
+    await els.video.play();
+    camera = new Camera(els.video, { onFrame: async ()=> { await face.send({image: els.video}); }, width: 1280, height: 720 });
+    camera.start();
+    statusFlags.cam = true; updateStatus();
+    showReticle(true);
+    els.startCam.classList.add('active'); // keep button but indicate active
+    maybeHideCTA();
+  }catch(e){ console.error(e); alert('Camera blocked. Check permissions.'); }
+}
+
+// Nose mapping (mirror horizontally)
+function updateNose(){
+  if (!latestFace?.multiFaceLandmarks?.length) { nose.ok=false; return; }
+  const lm = latestFace.multiFaceLandmarks[0];
+  const idx = parseInt(els.noseIndex.value,10) || 1;
+  const p = lm[idx] || lm[1];
+  nose.x = (1-p.x)*W();
+  nose.y = (p.y)*H();
+  nose.ok = true;
+}
+els.noseIndex.addEventListener('change', ()=>{/* optional: store preference */});
+
+// Voice
+let recog=null, statusFlags={cam:false, mic:false};
+function setupRecognition(){
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if(!SR){ console.log('SpeechRecognition unsupported'); return null; }
+  const r = new SR();
+  r.lang = 'en-US'; r.continuous = true; r.interimResults = true;
+  r.onresult = (event)=>{
+    for(let i=event.resultIndex;i<event.results.length;i++){
+      const txt = event.results[i][0].transcript.trim().toLowerCase();
+      if (txt.includes('pew')) shoot();
+    }
+  };
+  r.onend = ()=>{ if(statusFlags.mic){ try{ r.start(); }catch(e){} } };
+  return r;
+}
+async function startMic(){
+  try{
+    if(!recog) recog = setupRecognition();
+    if(recog){ recog.start(); statusFlags.mic=true; updateStatus(); els.startMic.classList.add('active'); maybeHideCTA(); }
+  }catch(e){ console.error(e); alert('Mic blocked or unsupported. Use Space.'); }
+}
+
+function updateStatus(){
+  els.status.textContent = `Cam: ${statusFlags.cam?'✅':'❌'} | Voice: ${statusFlags.mic?'✅':'❌'}`;
+}
+
+function maybeHideCTA(){
+  // Keep buttons on-screen until BOTH camera AND mic are active
+  if (statusFlags.cam && statusFlags.mic){
+    els.cta.style.display='none';
+  } else {
+    els.cta.style.display='grid';
+  }
+}
+
+// Controls sheet
+function openSheet(open){ els.sheet.classList.toggle('open', open); els.sheet.setAttribute('aria-hidden', open?'false':'true'); }
+els.gear.addEventListener('click', ()=> openSheet(!els.sheet.classList.contains('open')));
+els.closeSheet.addEventListener('click', ()=> openSheet(false));
+
+// Reset & input
+els.reset.addEventListener('click', ()=>{ score=0; targets=[]; shots=[]; particles=[]; });
+window.addEventListener('keydown', (e)=>{ if(e.code==='Space'){ shoot(); } });
+
+// Game loop
+function loop(){
+  t += 1/60;
+  drawBG();
+  updateNose();
+  updateTargets();
+  collide();
+  drawShots();
+  targets.forEach(drawShip);
+  drawParticles();
+  updateReticle();
+
+  // Win text (center, large)
+  if (score>=WIN_SCORE){
+    ctx.fillStyle='rgba(0,0,0,.5)'; ctx.fillRect(0,0,W(),H());
+    ctx.fillStyle='white'; ctx.textAlign='center'; ctx.font='700 28px system-ui,Segoe UI,Roboto';
+    ctx.fillText('YOU WIN (100)! Say "PEW" to keep blasting or open ⚙️ to tweak.', W()/2, H()/2);
+  }
+  requestAnimationFrame(loop);
+}
+loop();
+
+// Wire buttons
+els.startCam.addEventListener('click', startCamera);
+els.startMic.addEventListener('click', startMic);
+
+</script>
+</body>
+</html>
